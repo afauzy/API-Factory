@@ -17,6 +17,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.TRACKER_TOKEN }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      JIRA_PROJECT_KEY: ${{ secrets.JIRA_PROJECT_KEY }}
       READY_LABEL: ready
       IN_PROGRESS_LABEL: in-progress
     steps:
@@ -104,6 +108,98 @@ jobs:
           fs.appendFileSync(process.env.GITHUB_OUTPUT, `branch=${branch}\n`);
           NODE
 
+      - name: Register ticket in Jira (API Dev)
+        id: jira
+        if: steps.pick.outputs.found == 'true'
+        shell: bash
+        env:
+          ISSUE_FILE: ${{ runner.temp }}/adlc-issue.json
+          BRANCH_NAME: ${{ steps.slug.outputs.branch }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+
+          const baseUrl = (process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
+          const email = process.env.JIRA_USER_EMAIL || "";
+          const token = process.env.JIRA_API_TOKEN || "";
+          const projectKey = process.env.JIRA_PROJECT_KEY || "";
+
+          if (!baseUrl || !email || !token || !projectKey) {
+            console.log("Jira secrets not fully configured; skipping Jira sync.");
+            process.exit(0);
+          }
+
+          const issue = JSON.parse(fs.readFileSync(process.env.ISSUE_FILE, "utf8"));
+          const repo = process.env.GITHUB_REPOSITORY;
+          const serverUrl = process.env.GITHUB_SERVER_URL;
+          const issueUrl = `${serverUrl}/${repo}/issues/${issue.number}`;
+          const branchUrl = `${serverUrl}/${repo}/tree/${process.env.BRANCH_NAME}`;
+          const auth = Buffer.from(`${email}:${token}`).toString("base64");
+
+          const headers = {
+            Authorization: `Basic ${auth}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          };
+
+          const createRes = await fetch(`${baseUrl}/rest/api/3/issue`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              fields: {
+                project: { key: projectKey },
+                issuetype: { name: "Task" },
+                summary: `[ADLC #${issue.number}] ${issue.title}`,
+                labels: ["api-factory", "stage-m02"],
+                description: {
+                  type: "doc",
+                  version: 1,
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        { type: "text", text: `GitHub Intake Issue: ${issueUrl}\n` },
+                        { type: "text", text: `Integration Branch: ${branchUrl}\n\n` },
+                        { type: "text", text: String(issue.body || "").slice(0, 2500) },
+                      ],
+                    },
+                  ],
+                },
+              },
+            }),
+          });
+
+          if (!createRes.ok) {
+            const errText = await createRes.text();
+            throw new Error(`Jira create issue failed (${createRes.status}): ${errText}`);
+          }
+
+          const created = await createRes.json();
+          const jiraKey = created.key;
+          const jiraUrl = `${baseUrl}/browse/${jiraKey}`;
+
+          // Transition Jira issue to "In Progress" if available on the board
+          const transRes = await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/transitions`, { headers });
+          if (transRes.ok) {
+            const { transitions = [] } = await transRes.json();
+            const inProg = transitions.find((t) => /in progress/i.test(t.name));
+            if (inProg) {
+              await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/transitions`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ transition: { id: inProg.id } }),
+              });
+            }
+          }
+
+          fs.writeFileSync(
+            `${process.env.RUNNER_TEMP}/jira-meta.json`,
+            JSON.stringify({ key: jiraKey, url: jiraUrl }, null, 2),
+            "utf8"
+          );
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `key=${jiraKey}\nurl=${jiraUrl}\n`);
+          NODE
+
       - name: Create branch and commit ticket body
         if: steps.pick.outputs.found == 'true'
         shell: bash
@@ -123,6 +219,11 @@ jobs:
           const directory = path.join("adlc", String(issue.number));
           fs.mkdirSync(directory, { recursive: true });
           fs.writeFileSync(path.join(directory, "intent.md"), issue.body, "utf8");
+
+          const jiraMetaPath = process.env.RUNNER_TEMP + "/jira-meta.json";
+          if (fs.existsSync(jiraMetaPath)) {
+            fs.copyFileSync(jiraMetaPath, path.join(directory, "jira.json"));
+          }
           NODE
 
           if git ls-remote --exit-code --heads origin "$BRANCH_NAME" >/dev/null 2>&1; then
@@ -131,7 +232,7 @@ jobs:
           fi
 
           git switch --create "$BRANCH_NAME"
-          git add "adlc/$ISSUE_NUMBER/intent.md"
+          git add "adlc/$ISSUE_NUMBER/"
           git commit -m "docs(adlc): capture intent from issue #$ISSUE_NUMBER"
           git push --set-upstream origin "$BRANCH_NAME"
 
@@ -145,14 +246,20 @@ jobs:
             --remove-label "$READY_LABEL" \
             --add-label "$IN_PROGRESS_LABEL"
 
-      - name: Comment with branch and pipeline link
+      - name: Comment with branch, Jira ticket, and pipeline link
         if: steps.pick.outputs.found == 'true'
         env:
           ISSUE_NUMBER: ${{ steps.pick.outputs.number }}
           BRANCH_NAME: ${{ steps.slug.outputs.branch }}
+          JIRA_KEY: ${{ steps.jira.outputs.key }}
+          JIRA_URL: ${{ steps.jira.outputs.url }}
         run: |
           pipeline_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          comment="Picked up by the ADLC pipeline. Branch: \`$BRANCH_NAME\`. Pipeline: $pipeline_url"
+          jira_line=""
+          if [[ -n "$JIRA_KEY" ]]; then
+            jira_line=" Jira: [$JIRA_KEY]($JIRA_URL)."
+          fi
+          comment="Picked up by the ADLC pipeline. Branch: \`$BRANCH_NAME\`.$jira_line Pipeline: $pipeline_url"
           gh issue comment "$ISSUE_NUMBER" \
             --repo "$GITHUB_REPOSITORY" \
             --body "$comment"

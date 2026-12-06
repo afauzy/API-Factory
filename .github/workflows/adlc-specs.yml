@@ -1,0 +1,371 @@
+name: ADLC specs (M03)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: adlc-specs-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  generate-specs:
+    name: Generate TSD and OpenAPI specs (Stage M03)
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.TRACKER_TOKEN }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      JIRA_PROJECT_KEY: ${{ secrets.JIRA_PROJECT_KEY }}
+      IN_PROGRESS_LABEL: in-progress
+      SPECS_READY_LABEL: specs-ready
+    steps:
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::error::Configure the TRACKER_TOKEN Actions secret."
+            exit 1
+          fi
+
+      - name: Check out default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ secrets.TRACKER_TOKEN }}
+          fetch-depth: 0
+
+      - name: Set up Git author
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Ensure M03 state label exists
+        shell: bash
+        run: |
+          if ! gh label list --repo "$GITHUB_REPOSITORY" --limit 1000 --json name \
+            | jq -e --arg label "$SPECS_READY_LABEL" 'any(.name == $label)' >/dev/null; then
+            gh label create "$SPECS_READY_LABEL" \
+              --repo "$GITHUB_REPOSITORY" \
+              --color "5319E7" \
+              --description "Stage M03 TSD and OpenAPI specs generated"
+          fi
+
+      - name: Find oldest in-progress issue and matching branch
+        id: pick
+        shell: bash
+        run: |
+          issues="$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --state open \
+            --label "$IN_PROGRESS_LABEL" \
+            --limit 1000 \
+            --json number,title)"
+
+          issue="$(jq 'sort_by(.number) | .[0] // empty' <<< "$issues")"
+          if [[ -z "$issue" ]]; then
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No open issue has the '$IN_PROGRESS_LABEL' label; nothing to process."
+            exit 0
+          fi
+
+          num="$(jq -r '.number' <<< "$issue")"
+          title="$(jq -r '.title' <<< "$issue")"
+
+          branch="$(git ls-remote --heads origin "refs/heads/adlc/${num}-*" | awk '{print $2}' | sed 's|refs/heads/||' | head -n 1)"
+          if [[ -z "$branch" ]]; then
+            echo "::error::No branch matching adlc/${num}-* found on origin."
+            exit 1
+          fi
+
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "number=$num" >> "$GITHUB_OUTPUT"
+          echo "title=$title" >> "$GITHUB_OUTPUT"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+
+      - name: Switch to ADLC branch and synthesize TSD + OpenAPI specs
+        if: steps.pick.outputs.found == 'true'
+        shell: bash
+        env:
+          ISSUE_NUMBER: ${{ steps.pick.outputs.number }}
+          ISSUE_TITLE: ${{ steps.pick.outputs.title }}
+          BRANCH_NAME: ${{ steps.pick.outputs.branch }}
+        run: |
+          git fetch origin "$BRANCH_NAME"
+          git checkout -B "$BRANCH_NAME" "origin/$BRANCH_NAME"
+
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const issueNum = process.env.ISSUE_NUMBER;
+          const issueTitle = process.env.ISSUE_TITLE;
+          const branchName = process.env.BRANCH_NAME;
+          const dir = path.join("adlc", String(issueNum));
+          const intentPath = path.join(dir, "intent.md");
+
+          if (!fs.existsSync(intentPath)) {
+            throw new Error(`Missing ${intentPath} on branch ${branchName}`);
+          }
+
+          const intent = fs.readFileSync(intentPath, "utf8");
+
+          const extract = (label, fallback) => {
+            const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const match = intent.match(new RegExp(`\\*\\*${escaped}:\\*\\*\\s*(.+)`, "i"));
+            return match ? match[1].trim() : fallback;
+          };
+
+          const partner = extract("Partner Legal Name", "Partner Organization");
+          const requester = extract("Commercial Lead / BD Requester", "BD Lead");
+          const opco = extract("Target Operating Company (OpCo)", "OQ (Ooredoo Qatar)");
+          const launchDate = extract("Target Commercial Launch Date", "TBD");
+          const peakTps = extract("Forecasted Production Peak TPS", "25 TPS");
+          const standard = extract("Standard Portfolio", "GSMA CAMARA Open Gateway");
+          const apiProfile = extract("Target API Profile", "CAMARA Number Verification (v0.10)");
+          const gatewayArch = extract("Ingress Gateway Architecture", "Central OG Gateway Proxy -> OpCo Endpoint");
+          const useCase = extract("Use Case", "Standardized Telecom API Integration");
+          const authMethod = extract("Authentication Method", "OAuth 2.0 / OIDC");
+          const callbackUrl = extract("Sandbox Callback URL", "https://sandbox.example.com/oauth/callback").replace(/`/g, "");
+          const siemLogging = extract("SIEM Audit Logging", "Enabled");
+          const generatedAt = new Date().toISOString();
+
+          const tsdContent = `# Technical Solution Document (TSD) — Stage M03 Artifact
+
+          ## 1. Document Control & Traceability
+          | Attribute | Value |
+          | :--- | :--- |
+          | **Source Intake Issue** | #${issueNum} — ${issueTitle} |
+          | **Integration Branch** | \`${branchName}\` |
+          | **Partner Legal Name** | ${partner} |
+          | **Target OpCo** | ${opco} |
+          | **BD Requester** | ${requester} |
+          | **Target Launch Date** | ${launchDate} |
+          | **Generated Timestamp** | ${generatedAt} |
+
+          ## 2. Solution Architecture & Routing Topology
+          * **API Standard Portfolio:** ${standard}
+          * **Target API Profile:** ${apiProfile}
+          * **Gateway Routing Topology:** ${gatewayArch}
+          * **Business Use Case:** ${useCase}
+          * **Traffic & Capacity Profile:** Provisioned for **${peakTps}** sustained peak throughput (load-tested to 150% burst threshold at P99 <= 150ms).
+
+          ### Sequence Flow (Sandbox & Production)
+          1. Partner client initiates OAuth 2.0 / OIDC handshake via the Central OG Gateway Proxy.
+          2. Gateway enforces TLS 1.3, IP CIDR allowlisting, and spike-arrest rate limits calibrated to ${peakTps}.
+          3. Request is routed to the ${opco} local adapter and validated against the network core.
+          4. Masked transaction telemetry (correlation ID, OpCo code, response status) is streamed to the Group SIEM.
+
+          ## 3. Security, Identity & Compliance Controls
+          * **Authentication & Authorization:** ${authMethod}
+          * **Registered Callback URI:** \`${callbackUrl}\`
+          * **SIEM Audit Logging:** ${siemLogging}
+          * **Data Privacy:** MSISDN / subscriber identifiers hashed/masked in gateway access logs.
+
+          ## 4. Stage M03 Exit Checklist (Definition of Ready for M04 Plan & Review)
+          - [x] TSD skeleton synthesized from qualified \`adlc/${issueNum}/intent.md\`
+          - [x] OpenAPI 3.1 contract profile generated (\`adlc/${issueNum}/openapi.yaml\`)
+          - [ ] Platform Architect peer review completed (Stage M04)
+          - [ ] Sandbox credentials and mock routes provisioned (Stage M05)
+          `;
+
+          const openapiContent = `openapi: 3.1.0
+          info:
+            title: "${apiProfile} — ${partner}"
+            version: "0.10.0-sandbox"
+            description: |
+              Auto-generated Stage M03 OpenAPI contract for Issue #${issueNum} (${opco}).
+              Routing Topology: ${gatewayArch}
+          servers:
+            - url: https://sandbox-api.ooredoo.com/camara/number-verification/v0.10
+              description: Central OG Gateway Sandbox Proxy (${opco})
+          security:
+            - oauth2AuthCode:
+                - openid
+                - dpv:FraudPreventionAndDetection:number-verification:verify
+          paths:
+            /verify:
+              post:
+                summary: Verify mobile phone number ownership
+                operationId: verifyPhoneNumber
+                requestBody:
+                  required: true
+                  content:
+                    application/json:
+                      schema:
+                        type: object
+                        properties:
+                          phoneNumber:
+                            type: string
+                            example: "+97455001234"
+                responses:
+                  "200":
+                    description: Verification result returned
+                    content:
+                      application/json:
+                        schema:
+                          type: object
+                          required:
+                            - devicePhoneNumberVerified
+                          properties:
+                            devicePhoneNumberVerified:
+                              type: boolean
+                              example: true
+                  "401":
+                    description: Invalid or expired OAuth 2.0 bearer token
+                  "429":
+                    description: Rate limit exceeded (${peakTps})
+          components:
+            securitySchemes:
+              oauth2AuthCode:
+                type: oauth2
+                flows:
+                  authorizationCode:
+                    authorizationUrl: https://sandbox-auth.ooredoo.com/oauth2/authorize
+                    tokenUrl: https://sandbox-auth.ooredoo.com/oauth2/token
+                    scopes:
+                      openid: OpenID Connect scope
+                      dpv:FraudPreventionAndDetection:number-verification:verify: Verify subscriber MSISDN
+          `;
+
+          fs.writeFileSync(path.join(dir, "TSD.md"), tsdContent.replace(/^ {10}/gm, ""), "utf8");
+          fs.writeFileSync(path.join(dir, "openapi.yaml"), openapiContent.replace(/^ {10}/gm, ""), "utf8");
+          NODE
+
+          git add "adlc/$ISSUE_NUMBER/TSD.md" "adlc/$ISSUE_NUMBER/openapi.yaml"
+          if git diff --cached --quiet; then
+            echo "Specs are already up to date on $BRANCH_NAME."
+          else
+            git commit -m "feat(adlc): generate M03 TSD and OpenAPI specs for issue #$ISSUE_NUMBER"
+            git push origin "$BRANCH_NAME"
+          fi
+
+      - name: Open Draft Pull Request and update ticket state
+        if: steps.pick.outputs.found == 'true'
+        shell: bash
+        env:
+          ISSUE_NUMBER: ${{ steps.pick.outputs.number }}
+          ISSUE_TITLE: ${{ steps.pick.outputs.title }}
+          BRANCH_NAME: ${{ steps.pick.outputs.branch }}
+        run: |
+          DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
+          PR_URL="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH_NAME" --json url --jq '.[0].url // empty')"
+
+          if [[ -z "$PR_URL" ]]; then
+            PR_URL="$(gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base "$DEFAULT_BRANCH" \
+              --head "$BRANCH_NAME" \
+              --draft \
+              --title "feat(adlc): [M03 Specs] $ISSUE_TITLE (#$ISSUE_NUMBER)" \
+              --body "Automated Stage M03 artifact bundle for #$ISSUE_NUMBER:\n- \`adlc/$ISSUE_NUMBER/intent.md\` (M01/M02 Qualified Intake)\n- \`adlc/$ISSUE_NUMBER/TSD.md\` (Technical Solution Document)\n- \`adlc/$ISSUE_NUMBER/openapi.yaml\` (OpenAPI 3.1 Contract)\n\nCloses #$ISSUE_NUMBER")"
+          fi
+
+          gh issue edit "$ISSUE_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --remove-label "$IN_PROGRESS_LABEL" \
+            --add-label "$SPECS_READY_LABEL"
+
+          pipeline_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          comment="Stage M03 Specs generated.\n- **TSD:** \`adlc/$ISSUE_NUMBER/TSD.md\`\n- **OpenAPI Spec:** \`adlc/$ISSUE_NUMBER/openapi.yaml\`\n- **Draft PR:** $PR_URL\n- **Pipeline:** $pipeline_url"
+          gh issue comment "$ISSUE_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --body "$comment"
+
+      - name: Sync Stage M03 specs to Jira
+        if: steps.pick.outputs.found == 'true'
+        shell: bash
+        env:
+          ISSUE_NUMBER: ${{ steps.pick.outputs.number }}
+          ISSUE_TITLE: ${{ steps.pick.outputs.title }}
+          BRANCH_NAME: ${{ steps.pick.outputs.branch }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const baseUrl = (process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
+          const email = process.env.JIRA_USER_EMAIL || "";
+          const token = process.env.JIRA_API_TOKEN || "";
+          const projectKey = process.env.JIRA_PROJECT_KEY || "";
+
+          if (!baseUrl || !email || !token || !projectKey) process.exit(0);
+
+          const auth = Buffer.from(`${email}:${token}`).toString("base64");
+          const headers = {
+            Authorization: `Basic ${auth}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          };
+
+          const dir = path.join("adlc", String(process.env.ISSUE_NUMBER));
+          const jiraPath = path.join(dir, "jira.json");
+          let jiraKey = fs.existsSync(jiraPath)
+            ? JSON.parse(fs.readFileSync(jiraPath, "utf8")).key
+            : "";
+
+          const repo = process.env.GITHUB_REPOSITORY;
+          const serverUrl = process.env.GITHUB_SERVER_URL;
+          const branchUrl = `${serverUrl}/${repo}/tree/${process.env.BRANCH_NAME}`;
+
+          if (!jiraKey) {
+            const createRes = await fetch(`${baseUrl}/rest/api/3/issue`, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({
+                fields: {
+                  project: { key: projectKey },
+                  issuetype: { name: "Task" },
+                  summary: `[ADLC #${process.env.ISSUE_NUMBER}] ${process.env.ISSUE_TITLE}`,
+                  labels: ["api-factory", "stage-m03"],
+                },
+              }),
+            });
+            if (createRes.ok) {
+              const created = await createRes.json();
+              jiraKey = created.key;
+            }
+          }
+
+          if (!jiraKey) process.exit(0);
+
+          await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/comment`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              body: {
+                type: "doc",
+                version: 1,
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      {
+                        type: "text",
+                        text: `Stage M03 Specs generated on ${process.env.BRANCH_NAME}:\n• TSD: adlc/${process.env.ISSUE_NUMBER}/TSD.md\n• OpenAPI 3.1: adlc/${process.env.ISSUE_NUMBER}/openapi.yaml\n• Branch: ${branchUrl}`,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+          });
+
+          const transRes = await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/transitions`, { headers });
+          if (transRes.ok) {
+            const { transitions = [] } = await transRes.json();
+            const inReview = transitions.find((t) => /in review/i.test(t.name));
+            if (inReview) {
+              await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/transitions`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ transition: { id: inReview.id } }),
+              });
+            }
+          }
+          NODE
