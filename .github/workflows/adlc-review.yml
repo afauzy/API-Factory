@@ -61,7 +61,7 @@ jobs:
           echo "issue_number=$ISSUE_NUM" >> "$GITHUB_OUTPUT"
 
       - name: Check out ADLC branch
-        if: steps.target.outputs.found == 'true'
+        if: steps.target.outputs.found == 'true' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.head_commit.message, '(adlc):')
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.target.outputs.branch }}
@@ -69,13 +69,13 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Git author
-        if: steps.target.outputs.found == 'true'
+        if: steps.target.outputs.found == 'true' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.head_commit.message, '(adlc):')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Ensure M04 state label exists
-        if: steps.target.outputs.found == 'true'
+        if: steps.target.outputs.found == 'true' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.head_commit.message, '(adlc):')
         shell: bash
         run: |
           if ! gh label list --repo "$GITHUB_REPOSITORY" --limit 1000 --json name \
@@ -87,7 +87,7 @@ jobs:
           fi
 
       - name: Run TSD & OpenAPI 3.1 architecture gate
-        if: steps.target.outputs.found == 'true'
+        if: steps.target.outputs.found == 'true' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.head_commit.message, '(adlc):')
         shell: bash
         env:
           ISSUE_NUMBER: ${{ steps.target.outputs.issue_number }}
@@ -156,7 +156,7 @@ jobs:
           fi
 
       - name: Promote Draft PR and update labels
-        if: steps.target.outputs.found == 'true'
+        if: steps.target.outputs.found == 'true' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.head_commit.message, '(adlc):')
         shell: bash
         env:
           PR_NUMBER: ${{ steps.target.outputs.pr_number }}
@@ -182,7 +182,7 @@ jobs:
           - **Pipeline Run:** $pipeline_url"
 
       - name: Log Stage M04 gate pass in Jira
-        if: steps.target.outputs.found == 'true'
+        if: steps.target.outputs.found == 'true' && github.event.pull_request.head.repo.full_name == github.repository && !contains(github.event.head_commit.message, '(adlc):')
         shell: bash
         env:
           ISSUE_NUMBER: ${{ steps.target.outputs.issue_number }}
