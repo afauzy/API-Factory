@@ -33,5 +33,5 @@
 ## 4. Stage M03 Exit Checklist (Definition of Ready for M04 Plan & Review)
 - [x] TSD skeleton synthesized from qualified `adlc/7/intent.md`
 - [x] OpenAPI 3.1 contract profile generated (`adlc/7/openapi.yaml`)
-- [ ] Platform Architect peer review completed (Stage M04)
+- [x] Platform Architect peer review completed (Stage M04)
 - [ ] Sandbox credentials and mock routes provisioned (Stage M05)
