@@ -1,0 +1,131 @@
+name: ADLC merge & closeout (M06)
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - main
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  closeout:
+    name: Closeout Factory Ticket & Transition Jira to Done (Stage M06)
+    if: github.event.pull_request.merged == true && startsWith(github.head_ref, 'adlc/')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.TRACKER_TOKEN }}
+      JIRA_BASE_URL: ${{ secrets.JIRA_BASE_URL }}
+      JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+      JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+      JIRA_PROJECT_KEY: ${{ secrets.JIRA_PROJECT_KEY }}
+      REVIEW_PASSED_LABEL: review-passed
+      DEPLOYED_LABEL: deployed
+    steps:
+      - name: Check out merged main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.TRACKER_TOKEN }}
+
+      - name: Update GitHub Issue label to deployed
+        shell: bash
+        run: |
+          ISSUE_NUM="$(sed -n 's|^adlc/\([0-9]\+\)-.*|\1|p' <<< "${{ github.head_ref }}")"
+          if [[ -z "$ISSUE_NUM" ]]; then exit 0; fi
+
+          if ! gh label list --repo "$GITHUB_REPOSITORY" --limit 1000 --json name \
+            | jq -e --arg label "$DEPLOYED_LABEL" 'any(.name == $label)' >/dev/null; then
+            gh label create "$DEPLOYED_LABEL" \
+              --repo "$GITHUB_REPOSITORY" \
+              --color "1D76DB" \
+              --description "Stage M06 approved and merged to main"
+          fi
+
+          gh issue edit "$ISSUE_NUM" \
+            --repo "$GITHUB_REPOSITORY" \
+            --remove-label "$REVIEW_PASSED_LABEL" \
+            --add-label "$DEPLOYED_LABEL" || true
+
+      - name: Transition Jira ticket to Done
+        shell: bash
+        run: |
+          ISSUE_NUM="$(sed -n 's|^adlc/\([0-9]\+\)-.*|\1|p' <<< "${{ github.head_ref }}")"
+          if [[ -z "$ISSUE_NUM" ]]; then exit 0; fi
+
+          ISSUE_NUMBER="$ISSUE_NUM" node --input-type=module <<'NODE'
+          import fs from "node:fs";
+          import path from "node:path";
+
+          const baseUrl = (process.env.JIRA_BASE_URL || "").replace(/\/+$/, "");
+          const email = process.env.JIRA_USER_EMAIL || "";
+          const token = process.env.JIRA_API_TOKEN || "";
+          const projectKey = process.env.JIRA_PROJECT_KEY || "";
+
+          if (!baseUrl || !email || !token || !projectKey) process.exit(0);
+
+          const auth = Buffer.from(`${email}:${token}`).toString("base64");
+          const headers = {
+            Authorization: `Basic ${auth}`,
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          };
+
+          const jiraPath = path.join("adlc", String(process.env.ISSUE_NUMBER), "jira.json");
+          let jiraKey = fs.existsSync(jiraPath)
+            ? JSON.parse(fs.readFileSync(jiraPath, "utf8")).key
+            : "";
+
+          if (!jiraKey) {
+            const searchRes = await fetch(
+              `${baseUrl}/rest/api/3/search/jql?jql=${encodeURIComponent(`project = ${projectKey} AND summary ~ "ADLC #${process.env.ISSUE_NUMBER}" ORDER BY created DESC`)}&fields=key`,
+              { headers }
+            );
+            if (searchRes.ok) {
+              const data = await searchRes.json();
+              jiraKey = data.issues?.[0]?.key || "";
+            }
+          }
+
+          if (!jiraKey) process.exit(0);
+
+          const mergeUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/commit/${process.env.GITHUB_SHA}`;
+          await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/comment`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              body: {
+                type: "doc",
+                version: 1,
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      {
+                        type: "text",
+                        text: `Stage M06 Approved & Merged to main: ${mergeUrl}`,
+                      },
+                    ],
+                  },
+                ],
+              },
+            }),
+          });
+
+          const transRes = await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/transitions`, { headers });
+          if (transRes.ok) {
+            const { transitions = [] } = await transRes.json();
+            const doneTrans = transitions.find((t) => /done/i.test(t.name));
+            if (doneTrans) {
+              await fetch(`${baseUrl}/rest/api/3/issue/${jiraKey}/transitions`, {
+                method: "POST",
+                headers,
+                body: JSON.stringify({ transition: { id: doneTrans.id } }),
+              });
+            }
+          }
+          NODE
