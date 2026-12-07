@@ -270,6 +270,7 @@ jobs:
           git add "adlc/$ISSUE_NUMBER/sandbox-mock.mjs" "adlc/$ISSUE_NUMBER/EVIDENCE.md"
           if ! git diff --cached --quiet; then
             git commit -m "test(adlc): build sandbox mock and capture M05 evidence for issue #$ISSUE_NUMBER"
+            git pull --rebase origin "${{ steps.target.outputs.branch }}"
             git push origin "HEAD:${{ steps.target.outputs.branch }}"
           fi
 

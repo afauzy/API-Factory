@@ -156,6 +156,7 @@ jobs:
           git add "adlc/$ISSUE_NUMBER/TSD.md"
           if ! git diff --cached --quiet; then
             git commit -m "chore(adlc): record Stage M04 review gate pass for issue #$ISSUE_NUMBER"
+            git pull --rebase origin "${{ steps.target.outputs.branch }}"
             git push origin "HEAD:${{ steps.target.outputs.branch }}"
           fi
 
