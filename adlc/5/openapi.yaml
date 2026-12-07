@@ -20,38 +20,38 @@ paths:
       requestBody:
         required: true
         content:
-application/json:
-  schema:
-    type: object
-    properties:
-      phoneNumber:
-        type: string
-        example: "+97455001234"
+          application/json:
+            schema:
+              type: object
+              properties:
+                phoneNumber:
+                  type: string
+                  example: "+97455001234"
       responses:
         "200":
-description: Verification result returned
-content:
-  application/json:
-    schema:
-      type: object
-      required:
-        - devicePhoneNumberVerified
-      properties:
-        devicePhoneNumberVerified:
-          type: boolean
-          example: true
+          description: Verification result returned
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - devicePhoneNumberVerified
+                properties:
+                  devicePhoneNumberVerified:
+                    type: boolean
+                    example: true
         "401":
-description: Invalid or expired OAuth 2.0 bearer token
+          description: Invalid or expired OAuth 2.0 bearer token
         "429":
-description: Rate limit exceeded (40 TPS)
+          description: Rate limit exceeded (40 TPS)
 components:
   securitySchemes:
     oauth2AuthCode:
       type: oauth2
       flows:
         authorizationCode:
-authorizationUrl: https://sandbox-auth.ooredoo.com/oauth2/authorize
-tokenUrl: https://sandbox-auth.ooredoo.com/oauth2/token
-scopes:
-  openid: OpenID Connect scope
-  dpv:FraudPreventionAndDetection:number-verification:verify: Verify subscriber MSISDN
+          authorizationUrl: https://sandbox-auth.ooredoo.com/oauth2/authorize
+          tokenUrl: https://sandbox-auth.ooredoo.com/oauth2/token
+          scopes:
+            openid: OpenID Connect scope
+            dpv:FraudPreventionAndDetection:number-verification:verify: Verify subscriber MSISDN
