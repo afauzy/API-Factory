@@ -1,0 +1,57 @@
+openapi: 3.1.0
+info:
+  title: "CAMARA Number Verification (v0.10) — NoorPay Digital Banking S.A. (Sandbox Test)"
+  version: "0.10.0-sandbox"
+  description: |
+    Auto-generated Stage M03 OpenAPI contract for Issue #7 (OT (Ooredoo Tunisia)).
+    Routing Topology: Central OG Gateway Proxy -> OT Local Endpoint
+servers:
+  - url: https://sandbox-api.ooredoo.com/camara/number-verification/v0.10
+    description: Central OG Gateway Sandbox Proxy (OT (Ooredoo Tunisia))
+security:
+  - oauth2AuthCode:
+      - openid
+      - dpv:FraudPreventionAndDetection:number-verification:verify
+paths:
+  /verify:
+    post:
+      summary: Verify mobile phone number ownership
+      operationId: verifyPhoneNumber
+      requestBody:
+        required: true
+        content:
+application/json:
+  schema:
+    type: object
+    properties:
+      phoneNumber:
+        type: string
+        example: "+97455001234"
+      responses:
+        "200":
+description: Verification result returned
+content:
+  application/json:
+    schema:
+      type: object
+      required:
+        - devicePhoneNumberVerified
+      properties:
+        devicePhoneNumberVerified:
+          type: boolean
+          example: true
+        "401":
+description: Invalid or expired OAuth 2.0 bearer token
+        "429":
+description: Rate limit exceeded (60 TPS)
+components:
+  securitySchemes:
+    oauth2AuthCode:
+      type: oauth2
+      flows:
+        authorizationCode:
+authorizationUrl: https://sandbox-auth.ooredoo.com/oauth2/authorize
+tokenUrl: https://sandbox-auth.ooredoo.com/oauth2/token
+scopes:
+  openid: OpenID Connect scope
+  dpv:FraudPreventionAndDetection:number-verification:verify: Verify subscriber MSISDN
